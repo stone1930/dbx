@@ -1,0 +1,21 @@
+name: Windows MCP CMD validation
+on:
+  push:
+    branches: [ci/mcp-cmd-17205]
+permissions:
+  contents: read
+jobs:
+  windows-mcp:
+    if: github.repository == 'stone1930/dbx'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: CMD MCP installer tests
+        shell: cmd
+        run: |
+          node --version
+          rustc --version
+          node --test .github/scripts/install-mcp-cmd.test.mjs
