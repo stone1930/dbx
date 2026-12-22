@@ -41,6 +41,8 @@ jobs:
           node .github/scripts/mcp-native-fork.mjs prepare
           if errorlevel 1 exit /b 1
           cargo test --locked --no-default-features --features sqlite-bundled --package dbx --lib --no-run --message-format=json-render-diagnostics > "%RUNNER_TEMP%\build.jsonl"
+      - name: Embed Common Controls v6 manifest in the Tauri test executable
+        run: node .github/scripts/mcp-native-fork.mjs manifest
       - name: Exercise Windows rollback, recovery, locks, checksums and compatibility
         run: node .github/scripts/mcp-native-fork.mjs offline
       - name: Install, upgrade and restore real Windows releases without shells
