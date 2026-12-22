@@ -1,0 +1,48 @@
+name: Windows native MCP validation
+on:
+  push:
+    branches: [ci/mcp-windows-native-installer]
+permissions:
+  contents: read
+jobs:
+  scripts:
+    if: github.repository == 'stone1930/dbx'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run legacy CMD tests without PowerShell on PATH
+        shell: cmd
+        run: node .github/scripts/mcp-native-fork.mjs cmd
+      - name: Run legacy PowerShell installer fixtures separately
+        if: always()
+        shell: pwsh
+        run: ./.github/scripts/install-mcp-powershell.test.ps1
+  native:
+    if: github.repository == 'stone1930/dbx'
+    runs-on: windows-2022
+    timeout-minutes: 65
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      RUST_MIN_STACK: "8388608"
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.97.1
+      - name: Build desktop MCP tests and a fork-only integration probe
+        run: |
+          node .github/scripts/mcp-native-fork.mjs prepare
+          if errorlevel 1 exit /b 1
+          cargo test --locked --no-default-features --features sqlite-bundled --package dbx --lib --no-run --message-format=json-render-diagnostics > "%RUNNER_TEMP%\build.jsonl"
+      - name: Exercise Windows rollback, recovery, locks, checksums and compatibility
+        run: node .github/scripts/mcp-native-fork.mjs offline
+      - name: Install, upgrade and restore real Windows releases without shells
+        if: always() && !cancelled()
+        run: node .github/scripts/mcp-native-fork.mjs online
