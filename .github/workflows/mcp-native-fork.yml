@@ -45,6 +45,8 @@ jobs:
         run: node .github/scripts/mcp-native-fork.mjs manifest
       - name: Exercise Windows rollback, recovery, locks, checksums and compatibility
         run: node .github/scripts/mcp-native-fork.mjs offline
+      - name: Verify CMD upgrades after interrupted desktop transactions
+        run: node .github/scripts/mcp-interrupted-fork.mjs
       - name: Install, upgrade and restore real Windows releases without shells
         if: always() && !cancelled()
         run: node .github/scripts/mcp-native-fork.mjs online

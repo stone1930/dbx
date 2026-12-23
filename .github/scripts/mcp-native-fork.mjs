@@ -4,6 +4,7 @@ import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 const mode = process.argv[2];
 if (mode === 'prepare') {
+  appendFileSync('src-tauri/src/commands/mcp_windows/transaction.rs', '\n'+readFileSync('.github/scripts/mcp-interrupted-fork.rs','utf8'));
   appendFileSync('src-tauri/src/commands/mcp_windows/tests.rs', '\n'+readFileSync('.github/scripts/mcp-native-fork.rs', 'utf8'));
   process.exit(0);
 }
