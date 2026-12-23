@@ -1,0 +1,23 @@
+import { readFileSync,writeFileSync } from 'node:fs';
+const path='.github/scripts/install-mcp-cmd.test.mjs';
+const src=readFileSync(path,'utf8');
+const marker='  const original = readFileSync(exe);';
+if(!src.includes(marker))throw Error('missing fixture anchor');
+writeFileSync(path,src.replace(marker,`
+  const probe=join(process.cwd(),'.github','recovery','target','debug','recovery-probe.exe');
+  release('0.4.10');
+  run(probe,[bin,join(root,'dbx-mcp.exe')]);
+  assert.ok(existsSync(join(bin,'.dbx-mcp-pending','journal.json')));
+  assert.equal(readFileSync(marker,'utf8').trim(),'0.4.9');
+  assert.match(spawnSync(exe,['--version'],{encoding:'utf8'}).stdout,/0[.]4[.]10/);
+  release('0.4.11');
+  install('0.4.11',true);
+  const current=readFileSync(exe);
+  const result=spawnSync(probe,[bin],{encoding:'utf8'});
+  console.log(result.stdout);
+  assert.equal(result.status,0);
+  assert.deepEqual(readFileSync(exe),current);
+  assert.equal(readFileSync(marker,'utf8').trim(),'0.4.11');
+  console.log('CMD 0.4.11 preserved after recovery checks');
+  return;
+  `+marker));

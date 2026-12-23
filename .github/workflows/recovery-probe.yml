@@ -1,0 +1,21 @@
+name: Windows CMD after interrupted native MCP update
+on:
+  push:
+    branches: [ci/mcp-cmd-recovery-check]
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.repository == 'stone1930/dbx'
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo build --manifest-path .github/recovery/Cargo.toml
+      - run: node .github/recovery/test.mjs
+      - run: node --test .github/scripts/install-mcp-cmd.test.mjs
