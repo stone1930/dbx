@@ -1,3 +1,12 @@
+//! The install lock covers preparation, publication and recovery. Before the
+//! first replacement, journal.json records [executable, marker] as pairs of
+//! (optional previous digest, staged digest). Older journals use the same shape.
+//! After both replacements, renaming it to verifying.json arms rollback
+//! before the final probe. Only retiring the pending directory commits it.
+//! On restart, restore an uncommitted verifying pair even if the staged
+//! probe passed. A different manual replacement must never be overwritten.
+//! Startup checks hashes only. A user action may also probe a replacement.
+
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -5,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub(super) const EXE: &str = "dbx-mcp.exe";
 pub(super) const MARKER: &str = ".dbx-mcp-version";
 const PENDING: &str = ".dbx-mcp-pending";
+const VERIFYING: &str = "verifying.json";
 const LOCK: &str = ".dbx-mcp-install.lock";
 
 pub(crate) struct Lock {
@@ -116,7 +126,9 @@ fn recover(bin: &Path, recovery: Recovery<'_>) -> Result<(), String> {
     if !check_path(&pending, true)? {
         return Ok(());
     }
-    let journal = pending.join("journal.json");
+    let verifying = pending.join(VERIFYING);
+    let needs_rollback = check_path(&verifying, false)?;
+    let journal = if needs_rollback { verifying } else { pending.join("journal.json") };
     if !check_path(&journal, false)? {
         return Err("Missing journal".into());
     }
@@ -126,8 +138,12 @@ fn recover(bin: &Path, recovery: Recovery<'_>) -> Result<(), String> {
     // A manual install may publish the exact staged release (PowerShell LF,
     // CMD CRLF). Both hashes were recorded after a successful staged probe.
     // Never use this shortcut for a failed final probe in the active transaction.
+    let exact_pair = current.iter().zip(&saved).all(|(now, (_, staged))| now.as_ref() == Some(staged));
     if let Recovery::Interrupted(probe) = recovery {
-        if current.iter().zip(&saved).all(|(now, (before, _))| now.is_some() && now != before) {
+        // A failed final probe leaves the staged pair in place if rollback
+        // also fails. Only a subsequent replacement can supersede that state.
+        let may_be_manual = !needs_rollback || !exact_pair;
+        if may_be_manual && current.iter().zip(&saved).all(|(now, (before, _))| now.is_some() && now != before) {
             let marker = fs::read_to_string(bin.join(MARKER)).map_err(|e| e.to_string())?;
             let version = marker.trim_end_matches(['\r', '\n']);
             let matches_staged = current[0].as_ref() == Some(&saved[0].1)
@@ -173,6 +189,22 @@ fn sync_file(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Sync MCP installation files: {e}"))
 }
 
+pub(super) fn reconcile_marker(bin: &Path, version: &str) -> Result<(), String> {
+    let marker = bin.join(MARKER);
+    if fs::read_to_string(&marker).is_ok_and(|s| s.trim_end_matches(['\r', '\n']) == version) {
+        return Ok(());
+    }
+    let repair = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut temp = tempfile::NamedTempFile::new_in(bin)?;
+        writeln!(temp, "{version}")?;
+        temp.as_file().sync_all()?;
+        temp.persist(marker)?;
+        Ok(())
+    };
+    repair().map_err(|e| format!("Repair MCP version marker for {version}: {e}"))
+}
+
 fn prepare(bin: &Path, stage: &Path) -> Result<(), String> {
     let backup = stage.join("backup");
     fs::create_dir(&backup).map_err(|e| e.to_string())?;
@@ -202,6 +234,9 @@ pub(super) fn publish(bin: &Path, stage: &Path, verify: impl Fn(&Path) -> Result
             fs::rename(stage.join(name), bin.join(name))
                 .map_err(|e| format!("Replace {name}: {e}. Close MCP clients and check write permissions."))?;
         }
+        let pending = bin.join(PENDING);
+        fs::rename(pending.join("journal.json"), pending.join(VERIFYING))
+            .map_err(|e| format!("Record final verification: {e}"))?;
         verify(&bin.join(EXE))?;
         retire(bin).map_err(|e| format!("Finalize installation: {e}"))
     };
@@ -216,6 +251,69 @@ pub(super) fn publish(bin: &Path, stage: &Path, verify: impl Fn(&Path) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_final_probe_retries_rollback_after_backup_becomes_available() {
+        for manual in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path();
+            let stage = tempfile::tempdir_in(bin).unwrap();
+            for (path, version) in [(bin, "1.0.0"), (stage.path(), "1.0.1")] {
+                fs::write(path.join(EXE), version).unwrap();
+                fs::write(path.join(MARKER), format!("{version}\n")).unwrap();
+            }
+            let backup = bin.join(PENDING).join(EXE);
+            let unavailable = bin.join("unavailable");
+            let error = publish(bin, stage.path(), |path| {
+                if path == bin.join(EXE) {
+                    fs::rename(&backup, &unavailable).unwrap();
+                    return Err("final probe failed".into());
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(error.contains("Rollback failed"), "{error}");
+            assert!(super::super::recover_if_needed(bin).is_err());
+            fs::rename(unavailable, backup).unwrap();
+            if manual {
+                fs::write(bin.join(EXE), "1.0.2").unwrap();
+                fs::write(bin.join(MARKER), "1.0.2\r\n").unwrap();
+                assert!(super::super::recover_if_needed(bin).is_err());
+                drop(acquire_for_action(bin, &|path| fs::read_to_string(path).ok()).unwrap());
+            }
+            super::super::recover_if_needed(bin).unwrap();
+            let expected = if manual { "1.0.2" } else { "1.0.0" };
+            assert_eq!(fs::read_to_string(bin.join(EXE)).unwrap(), expected);
+            assert_eq!(fs::read_to_string(bin.join(MARKER)).unwrap().trim(), expected);
+            assert!(!bin.join(PENDING).exists());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_first_install_recovers_after_windows_releases_executable() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path();
+        let stage = tempfile::tempdir_in(bin).unwrap();
+        fs::write(stage.path().join(EXE), "1.0.1").unwrap();
+        fs::write(stage.path().join(MARKER), "1.0.1\n").unwrap();
+        let holder = std::cell::RefCell::new(None);
+        let error = publish(bin, stage.path(), |path| {
+            if path == bin.join(EXE) {
+                holder.replace(Some(OpenOptions::new().read(true).share_mode(1).open(path).unwrap()));
+                return Err("final probe failed".into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.contains("Rollback failed"), "{error}");
+        drop(holder);
+        super::super::recover_if_needed(bin).unwrap();
+        for name in [EXE, MARKER, PENDING] {
+            assert!(!bin.join(name).exists());
+        }
+    }
+
     #[test]
     fn same_release_manual_repair_survives_startup_with_cmd_and_powershell_markers() {
         for old in [None, Some("0.4.9")] {
